@@ -160,6 +160,19 @@ object SQLDsl {
       ))
     }
 
+    /** PostgreSQL pg_trgm similarity, `col % ?`: the whole value is trigram-similar to the column (threshold
+      * `pg_trgm.similarity_threshold`, 0.3 by default). Answered from a GIN or GiST trigram index on the column. */
+    final case class TrigramSimilar(left: Ident.Column, value: Value) extends Expr {
+      override private[dsl] def render: SQLQuery = SQLQuery(List(SQLPart.Fragment(left.value), SQLPart.Fragment(" % "), value.render))
+    }
+
+    /** PostgreSQL pg_trgm word similarity, `? <% col`: the value is trigram-similar to some run of words in the column
+      * (threshold `pg_trgm.word_similarity_threshold`, 0.6 by default) - a typed fragment, misspelled, against a longer
+      * title. Answered from a GIN or GiST trigram index on the column. */
+    final case class TrigramWordSimilar(value: Value, right: Ident.Column) extends Expr {
+      override private[dsl] def render: SQLQuery = SQLQuery(List(value.render, SQLPart.Fragment(" <% "), SQLPart.Fragment(right.value)))
+    }
+
     final case class IsNull(col: Ident.Column) extends Expr {
       override private[dsl] def render: SQLQuery = SQLQuery(List(
         SQLPart.Fragment(col.value),
@@ -580,6 +593,10 @@ object SQLDsl {
     def >=(value: Any): Expr = Expr.Gte(c, Expr.Term.value(Value.Arg(value)))
     def >=(other: Ident.Column): Expr = Expr.Gte(c, Expr.Term.col(other))
     def like(pattern: Any): Expr = Expr.Like(c, Value.Arg(pattern))
+    /** PostgreSQL only: trigram-similar to `value` as a whole (`col % ?`). */
+    def similarTo(value: Any): Expr = Expr.TrigramSimilar(c, Value.Arg(value))
+    /** PostgreSQL only: `value` is trigram-similar to some run of words in this column (`? <% col`), for fuzzy search. */
+    def wordSimilarTo(value: Any): Expr = Expr.TrigramWordSimilar(Value.Arg(value), c)
     def isNull: Expr = Expr.IsNull(c)
     def isNotNull: Expr = Expr.IsNotNull(c)
     def in(values: Any*): Expr = Expr.In(c, values.toList.map(Value.Arg))
