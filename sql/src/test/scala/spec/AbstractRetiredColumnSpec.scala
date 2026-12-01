@@ -106,7 +106,7 @@ abstract class AbstractRetiredColumnSpec extends AsyncWordSpec with AsyncTaskSpe
       for {
         _ <- db.init
         refused <- sql(db.records).dropRetiredColumns(List("title")).attempt
-        dropped <- sql(db.records).dropRetiredColumns(List("NOTE", "missing"))
+        dropped <- sql(db.records).dropRetiredColumns(List("NOTE", "missing"), discardValues = true)
         _ <- db.records.transaction(_.upsert(RetiredColumnSpec.After("second, rewritten", _id = Id("second"))))
         afterDrop <- raw(db.records)
         _ <- db.dispose

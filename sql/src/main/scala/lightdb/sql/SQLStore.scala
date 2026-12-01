@@ -462,17 +462,23 @@ abstract class SQLStore[Doc <: Document[Doc], Model <: DocumentModel[Doc]](name:
 
   /**
    * Drops the named [[retiredColumns]] and their values from the table, returning the columns dropped (a name that is
-   * not a retired column is ignored; names match without regard to case). Refuses a column a field declares. For a
-   * caller that has carried every value it needs out of them; run it while nothing writes to the store, since a
-   * transaction already open may hold a statement naming the column.
+   * not a retired column is ignored; names match without regard to case). Refuses a column a field declares, and,
+   * unless `discardValues`, any of them that still holds a value on some row: then none is dropped, and the failure
+   * names each such column. For a caller that has carried every value it needs out of them; run it while nothing writes
+   * to the store, since a transaction already open may hold a statement naming the column.
    */
-  def dropRetiredColumns(names: List[String]): Task[List[String]] = transaction { tx =>
+  def dropRetiredColumns(names: List[String], discardValues: Boolean = false): Task[List[String]] = transaction { tx =>
     Task {
       val declared = fields.map(_.name.toLowerCase).toSet
       names.find(n => declared.contains(n.toLowerCase)).foreach { n =>
         throw new IllegalArgumentException(s"$fqn.$n is declared by a field of ${model.getClass.getSimpleName}, not retired")
       }
       val dropping = _retiredColumns.filter(c => names.exists(_.equalsIgnoreCase(c)))
+      if !discardValues then {
+        val populated = dropping.filter(c => holdsValue(c, tx))
+        if populated.nonEmpty then throw new IllegalStateException(
+          s"$fqn: retired column(s) ${populated.mkString(", ")} still hold values; none dropped (discardValues drops them anyway)")
+      }
       dropping.foreach { c =>
         scribe.info(s"Dropping retired column $fqn.$c")
         executeUpdate(s"ALTER TABLE $fqn DROP COLUMN ${SqlIdent.quote(c)}", tx)
@@ -480,6 +486,13 @@ abstract class SQLStore[Doc <: Document[Doc], Model <: DocumentModel[Doc]](name:
       retire(_retiredColumns.filterNot(dropping.contains))
       dropping
     }
+  }
+
+  /** Whether any row holds a value (not NULL) in `column`. */
+  private def holdsValue(column: String, tx: TX): Boolean = {
+    val ps = tx.state.openConnection().prepareStatement(s"SELECT 1 FROM $fqn WHERE ${SqlIdent.quote(column)} IS NOT NULL LIMIT 1")
+    try ps.executeQuery().next()
+    finally ps.close()
   }
 
   protected def executeUpdate(sql: String, tx: TX): Unit = {
