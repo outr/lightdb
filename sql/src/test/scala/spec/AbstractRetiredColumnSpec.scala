@@ -86,6 +86,21 @@ abstract class AbstractRetiredColumnSpec extends AsyncWordSpec with AsyncTaskSpe
         rows.keySet shouldBe Set("first", "second", "third")
       }
     }
+    "refuse to drop a retired column that still holds a value, dropping nothing" in {
+      val db = new AfterDB
+      for {
+        _ <- db.init
+        refused <- sql(db.records).dropRetiredColumns(List("note", "tags")).attempt
+        rows <- raw(db.records)
+        retired = sql(db.records).retiredColumns.map(_.toLowerCase).toSet
+        _ <- db.dispose
+      } yield {
+        refused.isFailure shouldBe true
+        refused.failed.get.getMessage should include("note")
+        retired shouldBe Set("note", "tags", "count")
+        rows("second").get("note") shouldBe Some(str("another note"))
+      }
+    }
     "drop a retired column only when asked, refusing a declared one, and keep the rest across an open" in {
       val db = new AfterDB
       for {
