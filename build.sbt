@@ -9,7 +9,7 @@ val developerURL: String = "https://matthicks.com"
 
 ThisBuild / organization := org
 
-ThisBuild / version := "4.48.0-SNAPSHOT"
+ThisBuild / version := "4.48.0"
 
 ThisBuild / scalaVersion := "3.8.4"
 
@@ -559,5 +559,5 @@ lazy val docs = project
 		mdocVariables := Map(
 			"VERSION" -> version.value
 		),
-		mdocOut := file(".")
+		mdocOut := (ThisBuild / baseDirectory).value
 	)
