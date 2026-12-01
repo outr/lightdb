@@ -25,6 +25,9 @@ case class SQLState[Doc <: Document[Doc], Model <: DocumentModel[Doc]](connectio
   // The ids of the records in each pending batch, in batch order, so a failed batch names its record.
   private val insertIds = mutable.ArrayBuffer.empty[String]
   private val upsertIds = mutable.ArrayBuffer.empty[String]
+  /** Run with the ids of a pending upsert batch just before it runs: the transaction keeps what the batch's writes would
+    * clear ([[SQLStore.retiredArchive]]). */
+  @volatile private[sql] var beforeUpserts: List[String] => Unit = _ => ()
   private var statements = List.empty[Statement]
   private var resultSets = List.empty[ResultSet]
   private var dirty = false
@@ -159,7 +162,10 @@ case class SQLState[Doc <: Document[Doc], Model <: DocumentModel[Doc]](connectio
 
   /** Runs the pending upsert batch. A failure names the record it failed on (a [[RecordWriteException]]). */
   private[sql] def executeUpserts(): Array[Int] = withStateLock {
-    try executeBatch(psUpsert, upsertIds.toList)
+    try {
+      beforeUpserts(upsertIds.toList)
+      executeBatch(psUpsert, upsertIds.toList)
+    }
     finally {
       upsertIds.clear()
       batchUpsert.set(0)

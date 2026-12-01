@@ -400,7 +400,8 @@ abstract class SQLStore[Doc <: Document[Doc], Model <: DocumentModel[Doc]](name:
   }
 
   /** The upsert statement. A document holds none of the [[retiredColumns]], so a write of it leaves each NULL, as it
-    * would leave a field the document lacks; every dialect's statement clears them. */
+    * would leave a field the document lacks; every dialect's statement clears them, and the transaction keeps what they
+    * held in the retired archive ([[retiredArchive]]) first. */
   protected def createUpsertSQL(): String = {
     val names = fields.map(f => SqlIdent.quote(f.name)) ++ retiredColumns.map(SqlIdent.quote)
     val values = fields.map(field2Value) ++ retiredColumns.map(_ => "NULL")
@@ -451,7 +452,8 @@ abstract class SQLStore[Doc <: Document[Doc], Model <: DocumentModel[Doc]](name:
    * the model stored in fields it has since removed. Opening the store adds a column for each new field and never drops
    * one, so these keep their values on every row not written since, and the transaction's `jsonStream` reads them back
    * beside the declared fields (where not NULL) for code that carries such values forward. A document written to the
-   * store holds none of them, so the write leaves each NULL on its row. They are removed only by [[dropRetiredColumns]].
+   * store holds none of them, so the write leaves each NULL on its row, keeping each value it clears in the retired
+   * archive ([[retiredArchive]]). They are removed only by [[dropRetiredColumns]].
    */
   def retiredColumns: List[String] = _retiredColumns
 
@@ -464,7 +466,8 @@ abstract class SQLStore[Doc <: Document[Doc], Model <: DocumentModel[Doc]](name:
    * Drops the named [[retiredColumns]] and their values from the table, returning the columns dropped (a name that is
    * not a retired column is ignored; names match without regard to case). Refuses a column a field declares, and,
    * unless `discardValues`, any of them that still holds a value on some row: then none is dropped, and the failure
-   * names each such column. For a caller that has carried every value it needs out of them; run it while nothing writes
+   * names each such column. The retired archive keeps what writes cleared from them before; dropping a column leaves it.
+   * For a caller that has carried every value it needs out of them; run it while nothing writes
    * to the store, since a transaction already open may hold a statement naming the column.
    */
   def dropRetiredColumns(names: List[String], discardValues: Boolean = false): Task[List[String]] = transaction { tx =>
@@ -485,6 +488,63 @@ abstract class SQLStore[Doc <: Document[Doc], Model <: DocumentModel[Doc]](name:
       }
       retire(_retiredColumns.filterNot(dropping.contains))
       dropping
+    }
+  }
+
+  /** The table keeping what writes cleared from retired columns: `<name>_retired`, in this store's schema. */
+  lazy val retiredArchiveFqn: String =
+    if supportsSchemas then SqlIdent.qualified(lightDB.name, s"${name}_retired") else SqlIdent.quote(s"${name}_retired")
+
+  private def archiveTextType: String = def2Type("value", fabric.rw.stringRW.definition)
+
+  private def archiveExists(connection: Connection): Boolean = tables(connection).contains(s"${name}_retired".toLowerCase)
+
+  /** Keeps `values` (row id, retired column, value) in the retired archive, creating it when it does not exist yet. */
+  private[sql] def archiveRetired(values: List[(String, String, fabric.Json)], connection: Connection): Unit = {
+    if !archiveExists(connection) then {
+      val s = connection.createStatement()
+      try s.executeUpdate(s"CREATE TABLE IF NOT EXISTS $retiredArchiveFqn(row_id $archiveTextType NOT NULL, " +
+        s"column_name $archiveTextType NOT NULL, value $archiveTextType, archived_at BIGINT NOT NULL)")
+      finally s.close()
+    }
+    val at = System.currentTimeMillis()
+    val ps = connection.prepareStatement(s"INSERT INTO $retiredArchiveFqn(row_id, column_name, value, archived_at) VALUES(?, ?, ?, ?)")
+    try {
+      values.foreach { (id, column, value) =>
+        ps.setString(1, id)
+        ps.setString(2, column)
+        ps.setString(3, fabric.io.JsonFormatter.Compact(value))
+        ps.setLong(4, at)
+        ps.addBatch()
+      }
+      ps.executeBatch()
+    } finally ps.close()
+    scribe.info(s"Kept ${values.size} value(s) of retired column(s) of $fqn in $retiredArchiveFqn before a write cleared them")
+  }
+
+  /**
+   * What writes have cleared from this table's [[retiredColumns]], oldest first: a write of a row leaves its retired
+   * columns NULL, so each value one held is kept here first, with its row and when the write ran. Only of `rowId` when
+   * given. Empty when no write has cleared a value.
+   */
+  def retiredArchive(rowId: Option[String] = None): Task[List[RetiredValue]] = transaction { tx =>
+    Task {
+      val connection = tx.state.openConnection()
+      if !archiveExists(connection) then Nil
+      else {
+        val ps = connection.prepareStatement(s"SELECT row_id, column_name, value, archived_at FROM $retiredArchiveFqn" +
+          rowId.fold("")(_ => " WHERE row_id = ?") + " ORDER BY archived_at")
+        try {
+          rowId.foreach(ps.setString(1, _))
+          val rs = ps.executeQuery()
+          try {
+            val values = List.newBuilder[RetiredValue]
+            while rs.next() do values += RetiredValue(rs.getString(1), rs.getString(2),
+              Option(rs.getString(3)).fold[fabric.Json](fabric.Null)(fabric.io.JsonParser(_)), rs.getLong(4))
+            values.result()
+          } finally rs.close()
+        } finally ps.close()
+      }
     }
   }
 

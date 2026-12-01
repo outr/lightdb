@@ -20,7 +20,8 @@ import java.util.Comparator
  * keeps every column no field declares ([[SQLStore.retiredColumns]]), so an upgrade run after the open can still read
  * what the old model stored. The raw stream returns a retired column's value beside the declared fields on each row
  * that holds one; a document written since holds none, so its write leaves the column NULL on its row, as a rewritten
- * document loses a field it no longer has. Only [[SQLStore.dropRetiredColumns]] removes a retired column, and it
+ * document loses a field it no longer has, after keeping each value it held in the retired archive
+ * ([[SQLStore.retiredArchive]]). Only [[SQLStore.dropRetiredColumns]] removes a retired column, and it
  * refuses a declared one. Opening again keeps what remains retired.
  */
 abstract class AbstractRetiredColumnSpec extends AsyncWordSpec with AsyncTaskSpec with Matchers { spec =>
@@ -32,6 +33,8 @@ abstract class AbstractRetiredColumnSpec extends AsyncWordSpec with AsyncTaskSpe
   protected lazy val specName: String = getClass.getSimpleName
 
   private lazy val directory: Path = Path.of(s"db/$specName")
+
+  private val started = System.currentTimeMillis()
 
   private val first = RetiredColumnSpec.Before("first", "a note", List("x", "y"), 3, _id = Id("first"))
   private val second = RetiredColumnSpec.Before("second", "another note", Nil, 0, _id = Id("second"))
@@ -84,6 +87,19 @@ abstract class AbstractRetiredColumnSpec extends AsyncWordSpec with AsyncTaskSpe
         rows("second").get("note") shouldBe Some(str("another note"))
         rows("third").get("note") shouldBe None
         rows.keySet shouldBe Set("first", "second", "third")
+      }
+    }
+    "keep in the retired archive what the rewrite cleared, and nothing for an inserted row" in {
+      val db = new AfterDB
+      for {
+        _ <- db.init
+        kept <- sql(db.records).retiredArchive(Some("first"))
+        third <- sql(db.records).retiredArchive(Some("third"))
+        _ <- db.dispose
+      } yield {
+        kept.filter(_.archivedAt >= started).map(v => v.column.toLowerCase -> v.value).toMap shouldBe
+          Map("note" -> str("a note"), "tags" -> arr(str("x"), str("y")), "count" -> num(3))
+        third shouldBe Nil
       }
     }
     "refuse to drop a retired column that still holds a value, dropping nothing" in {

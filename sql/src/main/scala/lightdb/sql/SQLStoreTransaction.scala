@@ -412,6 +412,7 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
   override protected def _upsert(doc: Doc): Task[Doc] = Task {
     val indexingState = new IndexingState
     state.withUpsertPreparedStatement { ps =>
+      state.beforeUpserts = archiveRetired
       store.fields.zipWithIndex.foreach {
         case (field, index) => populate(ps, field.getJson(doc, indexingState), index)
       }
@@ -472,6 +473,7 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
 
     if upserts.nonEmpty then {
       state.withUpsertPreparedStatement { ps =>
+        state.beforeUpserts = archiveRetired
         upserts.foreach { doc =>
           val indexingState = new IndexingState
           store.fields.zipWithIndex.foreach {
@@ -1344,6 +1346,37 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
     case AggregateFilter.Contains(name, _, query) => SQLPart(s"${SqlIdent.quote(name)} LIKE ?", s"%$query%".json)
     case AggregateFilter.Exact(name, _, query) => SQLPart(s"${SqlIdent.quote(name)} LIKE ?", query.json)
     case f: AggregateFilter.Distance[_] => throw new UnsupportedOperationException("Distance not supported in SQL!")
+  }
+
+  /** Copies each value a retired column holds on the rows `ids` into the store's retired archive
+    * ([[SQLStore.retiredArchive]]): run just before a batch of upserts of those rows clears the retired columns. */
+  private def archiveRetired(ids: List[String]): Unit = {
+    val retired = store.retiredColumns
+    if retired.nonEmpty && ids.nonEmpty then {
+      val connection = state.openConnection()
+      val idColumn = SqlIdent.quote(store.model._id.name)
+      val columns = retired.map(SqlIdent.quote)
+      val held = ids.distinct.grouped(500).flatMap { chunk =>
+        val sql = s"SELECT $idColumn, ${columns.mkString(", ")} FROM ${store.fqn} WHERE $idColumn IN (${chunk.map(_ => "?").mkString(", ")})" +
+          s" AND (${columns.map(c => s"$c IS NOT NULL").mkString(" OR ")})"
+        val ps = connection.prepareStatement(sql)
+        try {
+          chunk.zipWithIndex.foreach((id, index) => ps.setString(index + 1, id))
+          val rs = ps.executeQuery()
+          try {
+            val values = List.newBuilder[(String, String, Json)]
+            while rs.next() do {
+              val id = rs.getString(1)
+              retired.zipWithIndex.foreach { (column, index) =>
+                Option(rs.getObject(index + 2)).foreach(v => values += ((id, column, retiredValue(v))))
+              }
+            }
+            values.result()
+          } finally rs.close()
+        } finally ps.close()
+      }.toList
+      if held.nonEmpty then store.archiveRetired(held, connection)
+    }
   }
 
   /** Each row as stored: its declared fields, and each of the store's retired columns ([[SQLStore.retiredColumns]]) that
