@@ -226,7 +226,13 @@ case class QdrantTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]](
     qFilter.foreach(sb.setFilter)
     var docs = client.searchAsync(sb.build()).get().asScala.toList.map(p => fromPayload(p.getPayloadMap))
     if (!fullyPushed) effective.foreach(f => docs = docs.filter(d => NestedQuerySupport.eval(f, store.model, d)))
-    finish(query, docs, ordered = true)
+    // A nearest-neighbour search ranks every matching point and fetches only the first few, so its total is the number of
+    // points matching the filter, not the number fetched.
+    val total =
+      if (!query.countTotal) None
+      else if (fullyPushed) Some(qFilter.fold(client.countAsync(coll))(f => client.countAsync(coll, f, java.lang.Boolean.TRUE)).get().intValue())
+      else Some(scrollDocs(qFilter).count(d => effective.forall(f => NestedQuerySupport.eval(f, store.model, d))))
+    finish(query, docs, ordered = true, knownTotal = total)
   }
 
   private def executeScroll[V](query: Query[Doc, Model, V],
@@ -239,8 +245,9 @@ case class QdrantTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]](
   }
 
   /** Shared paging/conversion/faceting over an already-ordered candidate list. */
-  private def finish[V](query: Query[Doc, Model, V], candidates: List[Doc], ordered: Boolean): SearchResults[Doc, Model, V] = {
-    val total = if (query.countTotal) Some(candidates.size) else None
+  private def finish[V](query: Query[Doc, Model, V], candidates: List[Doc], ordered: Boolean,
+                        knownTotal: Option[Int] = None): SearchResults[Doc, Model, V] = {
+    val total = if (query.countTotal) knownTotal.orElse(Some(candidates.size)) else None
     val pageLimit = math.min(query.limit.getOrElse(Int.MaxValue), query.pageSize.getOrElse(Int.MaxValue))
     val dropped = if (query.offset > 0) candidates.drop(query.offset) else candidates
     val page = if (pageLimit != Int.MaxValue) dropped.take(pageLimit) else dropped
