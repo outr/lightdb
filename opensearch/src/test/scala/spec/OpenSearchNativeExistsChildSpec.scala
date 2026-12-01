@@ -40,7 +40,6 @@ class OpenSearchNativeExistsChildSpec extends AsyncWordSpec with AsyncTaskSpec w
             .toList
         }
         _ <- DB.truncate()
-        _ <- DB.dispose
       yield {
         ids.toSet should be(Set(alpha._id, bravo._id))
       }
