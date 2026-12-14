@@ -6,7 +6,7 @@ import org.apache.lucene.facet.taxonomy.TaxonomyReader
 import org.apache.lucene.facet.taxonomy.directory.{DirectoryTaxonomyReader, DirectoryTaxonomyWriter}
 import org.apache.lucene.index.{ConcurrentMergeScheduler, IndexWriter, IndexWriterConfig, TieredMergePolicy}
 import org.apache.lucene.search.{IndexSearcher, SearcherFactory, SearcherManager}
-import org.apache.lucene.store.{BaseDirectory, ByteBuffersDirectory, FSDirectory}
+import org.apache.lucene.store.{AlreadyClosedException, BaseDirectory, ByteBuffersDirectory, FSDirectory}
 import org.apache.lucene.util.IOUtils
 import lightdb.lucene.LuceneDurability
 import profig.Profig
@@ -99,10 +99,17 @@ case class Index(path: Option[Path], durability: LuceneDurability = LuceneDurabi
   // beside it because it is bound to the writer instance.
   private var currentWriter: IndexWriter = null
   private var currentSearchers: SearcherManager = null
+  // Set once disposal has closed the writer: no writer is opened after it, so the directory's lock is free for the
+  // next index opened over it.
+  @volatile private var closed = false
 
   private def ensureWriter(): IndexWriter = synchronized {
+    if closed then throw new AlreadyClosedException(s"The Lucene index at ${path.getOrElse("memory")} is disposed")
     if currentWriter == null || !currentWriter.isOpen then {
-      if currentWriter != null then writerLost()
+      if currentWriter != null then {
+        writerLost()
+        awaitClosed(currentWriter)
+      }
       currentWriter = new IndexWriter(indexDirectory, newConfig)
       if currentSearchers != null then {
         try currentSearchers.close() catch { case _: Throwable => () }
@@ -111,6 +118,12 @@ case class Index(path: Option[Path], durability: LuceneDurability = LuceneDurabi
     }
     currentWriter
   }
+
+  // A writer that is no longer open may still be closing on the thread that hit its tragic error, holding the
+  // directory's lock until it is done. Rolling it back waits for that close (or completes one that failed), so the
+  // lock is free before another writer is opened.
+  private def awaitClosed(writer: IndexWriter): Unit =
+    try writer.rollback() catch { case _: Throwable => () }
 
   def indexWriter: IndexWriter = ensureWriter()
   private def searcherManager: SearcherManager = { ensureWriter(); currentSearchers }
@@ -136,14 +149,20 @@ case class Index(path: Option[Path], durability: LuceneDurability = LuceneDurabi
     currentTaxonomyWriter
   }
 
+  // Refreshing an NRT searcher flushes the writer's buffered documents, so it runs on the writer thread: an interrupt
+  // of the caller must not reach the writer's channels.
   def createIndexSearcher(): IndexSearcher = {
-    searcherManager.maybeRefreshBlocking()
-    searcherManager.acquire()
+    val searchers = onWriter {
+      val s = searcherManager
+      s.maybeRefreshBlocking()
+      s
+    }
+    searchers.acquire()
   }
 
   def createTaxonomyReader(): TaxonomyReader = new DirectoryTaxonomyReader(taxonomyWriter)
 
-  def releaseIndexSearch(indexSearcher: IndexSearcher): Unit = searcherManager.release(indexSearcher)
+  def releaseIndexSearch(indexSearcher: IndexSearcher): Unit = indexSearcher.getIndexReader.decRef()
 
   def releaseTaxonomyReader(taxonomyReader: TaxonomyReader): Unit = taxonomyReader.close()
 
@@ -318,8 +337,16 @@ case class Index(path: Option[Path], durability: LuceneDurability = LuceneDurabi
       } finally durableLock.unlock()
     }
     onWriter {
-      commitInternal()
-      indexWriter.close()
+      synchronized {
+        if currentWriter == null || currentWriter.isOpen then {
+          commitInternal()
+          indexWriter.close()
+        } else {
+          if deferred then requireRebuild()
+          awaitClosed(currentWriter)
+        }
+        closed = true
+      }
       if taxonomyLoaded then {
         taxonomyWriterOpen = false
         taxonomyDirectory.close()
