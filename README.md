@@ -44,27 +44,27 @@ while **server-based** stores connect to a database server (local or remote).
 
 To add all modules:
 ```scala
-libraryDependencies += "com.outr" %% "lightdb-all" % "4.48.0"
+libraryDependencies += "com.outr" %% "lightdb-all" % "4.48.2"
 ```
 
 For a specific implementation like Lucene:
 ```scala
-libraryDependencies += "com.outr" %% "lightdb-lucene" % "4.48.0"
+libraryDependencies += "com.outr" %% "lightdb-lucene" % "4.48.2"
 ```
 
 For Tantivy (Rust-backed; bundles native libs for linux-x86_64, linux-aarch64, macos-aarch64, windows-x86_64; requires JDK 22+ for the FFM API):
 ```scala
-libraryDependencies += "com.outr" %% "lightdb-tantivy" % "4.48.0"
+libraryDependencies += "com.outr" %% "lightdb-tantivy" % "4.48.2"
 ```
 
 For graph traversal utilities:
 ```scala
-libraryDependencies += "com.outr" %% "lightdb-traversal" % "4.48.0"
+libraryDependencies += "com.outr" %% "lightdb-traversal" % "4.48.2"
 ```
 
 For OpenSearch:
 ```scala
-libraryDependencies += "com.outr" %% "lightdb-opensearch" % "4.48.0"
+libraryDependencies += "com.outr" %% "lightdb-opensearch" % "4.48.2"
 ```
 
 ---
@@ -104,7 +104,7 @@ db.people.transaction { tx =>
 // res0: Task[List[Option[City]]] = FlatMap(
 //   input = FlatMap(
 //     input = Suspend(
-//       f = lightdb.store.Store$TransactionBuilder$$Lambda/0x0000000019cbf000@28eb235,
+//       f = lightdb.store.Store$TransactionBuilder$$Lambda/0x000000004ccbdc00@6e168518,
 //       trace = SourcecodeTrace(
 //         file = File(
 //           "/home/mhicks/projects/open/lightdb-boost/core/src/main/scala/lightdb/store/Store.scala"
@@ -114,7 +114,7 @@ db.people.transaction { tx =>
 //         kind = "apply"
 //       )
 //     ),
-//     f = lightdb.store.Store$TransactionBuilder$$Lambda/0x0000000019cbb800@ce32b6a,
+//     f = lightdb.store.Store$TransactionBuilder$$Lambda/0x000000004ccba800@1fafe65e,
 //     trace = SourcecodeTrace(
 //       file = File(
 //         "/home/mhicks/projects/open/lightdb-boost/core/src/main/scala/lightdb/store/Store.scala"
@@ -124,7 +124,7 @@ db.people.transaction { tx =>
 //       kind = "flatMap"
 //     )
 //   ),
-//   f = lightdb.store.Store$TransactionBuilder$$Lambda/0x0000000019cb9800@71d1cae4,
+//   f = lightdb.store.Store$TransactionBuilder$$Lambda/0x000000004ccbb800@69107fff,
 //   trace = SourcecodeTrace(
 //     file = File(
 //       "/home/mhicks/projects/open/lightdb-boost/core/src/main/scala/lightdb/store/Store.scala"
@@ -220,7 +220,7 @@ Ensure you have the following:
 Add the following dependency to your `build.sbt` file:
 
 ```scala
-libraryDependencies += "com.outr" %% "lightdb-all" % "4.48.0"
+libraryDependencies += "com.outr" %% "lightdb-all" % "4.48.2"
 ```
 
 ---
@@ -312,7 +312,7 @@ val adam = Person(name = "Adam", age = 21)
 //   city = None,
 //   nicknames = Set(),
 //   friends = List(),
-//   _id = StringId("lpmAN8tWBuW6l223s2QgSmgJaB8XVJeX")
+//   _id = StringId("ZH66N8dYVUz2TPaf2etZUPjdKJMBnEUM")
 // )
 db.people.transaction { implicit txn =>
   txn.insert(adam)
@@ -323,7 +323,7 @@ db.people.transaction { implicit txn =>
 //   city = None,
 //   nicknames = Set(),
 //   friends = List(),
-//   _id = StringId("lpmAN8tWBuW6l223s2QgSmgJaB8XVJeX")
+//   _id = StringId("ZH66N8dYVUz2TPaf2etZUPjdKJMBnEUM")
 // )
 ```
 
@@ -337,7 +337,7 @@ db.people.transaction { txn =>
     println(s"People in their 20s: $peopleIn20s")
   }
 }.sync()
-// People in their 20s: List(Person(Adam,21,None,Set(),List(),StringId(lpmAN8tWBuW6l223s2QgSmgJaB8XVJeX)))
+// People in their 20s: List(Person(Adam,21,None,Set(),List(),StringId(ZH66N8dYVUz2TPaf2etZUPjdKJMBnEUM)))
 ```
 
 ---
@@ -377,7 +377,7 @@ db.people.transaction { txn =>
       println(s"Results: $results")
     }
 }.sync()
-// Results: List(MaterializedAggregate({"ageMin": 21, "ageMax": 21, "ageAvg": 21.0, "ageSum": 21},repl.MdocSession$MdocApp$Person$@75e83060,Map()))
+// Results: List(MaterializedAggregate({"ageMin": 21, "ageMax": 21, "ageAvg": 21.0, "ageSum": 21},repl.MdocSession$MdocApp$Person$@6fb24abb,Map()))
 ```
 
 ### Grouping
@@ -388,7 +388,7 @@ db.people.transaction { txn =>
     println(s"Grouped: $grouped")
   }
 }.sync()
-// Grouped: List(Grouped(21,List(Person(Adam,21,None,Set(),List(),StringId(lpmAN8tWBuW6l223s2QgSmgJaB8XVJeX)))))
+// Grouped: List(Grouped(21,List(Person(Adam,21,None,Set(),List(),StringId(ZH66N8dYVUz2TPaf2etZUPjdKJMBnEUM)))))
 ```
 
 ---
@@ -485,7 +485,7 @@ ftsDb.init.sync()
 ftsDb.notes.transaction(_.insert(Note("the quick brown fox"))).sync()
 // res9: Note = Note(
 //   text = "the quick brown fox",
-//   _id = StringId("oXsoFSlX59w4hbtpVpjmByTeypgtrIFX")
+//   _id = StringId("hf718wzAeHHJMm3ykOB5DFgcrzrmw6C0")
 // )
 val hits = ftsDb.notes.transaction { txn =>
   txn.query.search.flatMap(_.list)
@@ -493,7 +493,7 @@ val hits = ftsDb.notes.transaction { txn =>
 // hits: List[Note] = List(
 //   Note(
 //     text = "the quick brown fox",
-//     _id = StringId("oXsoFSlX59w4hbtpVpjmByTeypgtrIFX")
+//     _id = StringId("hf718wzAeHHJMm3ykOB5DFgcrzrmw6C0")
 //   )
 // )
 ```
@@ -544,7 +544,7 @@ spatialDb.places.transaction(_.insert(Place("NYC", Point(40.7142, -74.0119)))).s
 // res11: Place = Place(
 //   name = "NYC",
 //   loc = Point(latitude = 40.7142, longitude = -74.0119),
-//   _id = StringId("ONjZI82T4WhoRkfMzOaFmQJSSLUCkmFZ")
+//   _id = StringId("1cyNhDkzvXhKxpEHftiiGRytoScjAHtc")
 // )
 // Distance filters are supported on spatial-capable backends; example filter:
 val nycFilter = Place.loc.distance(Point(40.7, -74.0), 5_000.meters)
@@ -677,11 +677,11 @@ object shardDb extends LightDB {
 
 shardDb.init.sync()
 val tenantA = shardDb.shards("tenantA")
-// tenantA: HashMapStore[TenantDoc, TenantDoc] = lightdb.store.hashmap.HashMapStore@69a4b3d
+// tenantA: HashMapStore[TenantDoc, TenantDoc] = lightdb.store.hashmap.HashMapStore@1c8f1f8
 tenantA.transaction(_.insert(TenantDoc("hello"))).sync()
 // res14: TenantDoc = TenantDoc(
 //   value = "hello",
-//   _id = StringId("NF40IOmynohxjuiZHSrmo2t1DguTLetd")
+//   _id = StringId("jVPXMZyxlbLODAlq1m6Cxym2WWHNYf3m")
 // )
 ```
 
@@ -702,8 +702,8 @@ cfgDb.init.sync()
 val featureFlag = cfgDb.stored[Boolean]("featureX", default = false)
 // featureFlag: StoredValue[Boolean] = StoredValue(
 //   key = "featureX",
-//   store = lightdb.store.hashmap.HashMapStore@3b089200,
-//   default = repl.MdocSession$MdocApp$$Lambda/0x000000001a09dc00@43c497eb,
+//   store = lightdb.store.hashmap.HashMapStore@2dfe0e83,
+//   default = repl.MdocSession$MdocApp$$Lambda/0x000000004d070000@57074dd1,
 //   persistence = Stored
 // )
 featureFlag.set(true).sync()
@@ -738,7 +738,7 @@ sqlDb.init.sync()
 sqlDb.rows.transaction(_.insert(Row("hi sql"))).sync()
 // res18: Row = Row(
 //   value = "hi sql",
-//   _id = StringId("xnwawViXz1kMEFyHFiROTd8IuTFz215J")
+//   _id = StringId("CHuY4a5WUWHv1NYo2lXZghgyUIefmeRE")
 // )
 ```
 

@@ -9,7 +9,7 @@ val developerURL: String = "https://matthicks.com"
 
 ThisBuild / organization := org
 
-ThisBuild / version := "4.48.0"
+ThisBuild / version := "4.48.2"
 
 ThisBuild / scalaVersion := "3.8.4"
 
