@@ -59,8 +59,10 @@ case class SQLiteTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]](
     }
   }
 
-  override protected def textTermScore(t: TextTerm): SQLPart =
-    if SQLiteStore.EnableFTS then SQLPart.Fragment("0.0") else super.textTermScore(t)
+  override protected def ranksTextNatively: Boolean = SQLiteStore.EnableFTS
+
+  override protected def textTermScore(t: TextTerm, statistics: => TextStatistics, joined: Boolean): SQLPart =
+    if SQLiteStore.EnableFTS then SQLPart.Fragment("0.0") else super.textTermScore(t, statistics, joined)
 
   override protected def wordsText(column: String): Option[String] = Some(s"lightdb_words($column)")
 

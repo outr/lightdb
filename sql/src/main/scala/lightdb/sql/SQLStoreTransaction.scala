@@ -64,7 +64,10 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
     if textTerms(filter).nonEmpty && !ranksText then throw new UnsupportedOperationException(
       s"${store.name} (${getClass.getSimpleName}) cannot rank tokenized text, so it cannot sort by best match."
     )
-    BestMatchPlan(filter.map(scorePart(_, 1.0)).getOrElse(SQLPart.Fragment("1.0")))
+    val terms = textTerms(filter)
+    val join = if ranksTextNatively then None else wordsJoin(terms.map(_.fieldName).distinct)
+    lazy val statistics = textStatistics(terms)
+    BestMatchPlan(filter.map(scorePart(_, 1.0, statistics, join.nonEmpty)).getOrElse(SQLPart.Fragment("1.0")), join.toList)
   }
 
   /** `filter` as a WHERE condition for a query built in [[lightdb.sql.dsl.SQLDsl]] over this store's table (see `SQLDsl.partExpr`):
@@ -75,24 +78,28 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
     * `SQLDsl.partValue`). Clause scores name their columns unqualified; a tokenized text term's BM25 names the table, so a query
     * scoring text must not alias it. Fails where the score needs a join of its own (SQLite's FTS5 ranking). */
   def scoreSQL(filter: Filter[Doc]): SQLPart = {
-    val plan = bestMatchPlan(Some(filter))
-    if plan.joinFromSuffix.nonEmpty then throw new UnsupportedOperationException(
+    val terms = textTerms(Some(filter))
+    if terms.nonEmpty && !ranksText then bestMatchPlan(Some(filter)).score
+    else if terms.nonEmpty && ranksTextNatively then throw new UnsupportedOperationException(
       s"${store.name}: this score needs a join of its own, so it cannot be embedded in another query."
     )
-    plan.score
+    else {
+      lazy val statistics = textStatistics(terms)
+      scorePart(filter, 1.0, statistics, joined = false)
+    }
   }
 
-  private def scorePart(f: Filter[Doc], boost: Double): SQLPart = f match {
+  private def scorePart(f: Filter[Doc], boost: Double, statistics: => TextStatistics, joined: Boolean): SQLPart = f match {
     case m: Filter.Multi[Doc] =>
       val hasShould = m.filters.exists(c => c.condition == Condition.Should || c.condition == Condition.Filter)
       val minShouldMatch = if hasShould then m.minShould else 0
       val clauses = m.filters.flatMap { c =>
         val clauseBoost = boost * c.boost.getOrElse(1.0)
         c.condition match {
-          case Condition.Must => List(scorePart(c.filter, clauseBoost))
-          case Condition.Should if leafTextTerms(c.filter, clauseBoost).nonEmpty => List(scorePart(c.filter, clauseBoost))
+          case Condition.Must => List(scorePart(c.filter, clauseBoost, statistics, joined))
+          case Condition.Should if leafTextTerms(c.filter, clauseBoost).nonEmpty => List(scorePart(c.filter, clauseBoost, statistics, joined))
           case Condition.Should => List(SQLQuery(List(
-            SQLPart.Fragment("(CASE WHEN "), filter2Part(c.filter), SQLPart.Fragment(" THEN "), scorePart(c.filter, clauseBoost),
+            SQLPart.Fragment("(CASE WHEN "), filter2Part(c.filter), SQLPart.Fragment(" THEN "), scorePart(c.filter, clauseBoost, statistics, joined),
             SQLPart.Fragment(" ELSE 0.0 END)")
           )))
           case _ => Nil
@@ -102,7 +109,7 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
       sumParts(clauses ::: matchAll)
     case _ => leafTextTerms(f, boost) match {
       case Nil => number(boost)
-      case terms => sumParts(terms.map(textTermScore))
+      case terms => sumParts(terms.map(textTermScore(_, statistics, joined)))
     }
   }
 
@@ -172,9 +179,8 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
     if words.isEmpty then SQLPart.Fragment("1=0")
     else withArg(s"${positionSQL("?", wordsText(column).get)} > 0", TextWords.pattern(words).json)
 
-  /** How many times a row that matches `words` holds them in `column`. */
-  protected def textFrequencyPart(column: String, words: List[String]): SQLPart = {
-    val text = wordsText(column).get
+  /** How many times a row that matches `words` holds them, `text` being its word form. */
+  protected def textFrequencyPart(text: String, words: List[String]): SQLPart = {
     val pattern = TextWords.pattern(words)
     withArg(s"((${charLengthSQL(text)} - ${charLengthSQL(s"REPLACE($text, ?, '')")}) / ${pattern.length})", pattern.json)
   }
@@ -185,27 +191,82 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
     SQLQuery(List(SQLPart.Fragment(sql.substring(0, at)), SQLPart.Arg(arg), SQLPart.Fragment(sql.substring(at + 1))))
   }
 
-  /**
-   * One term's BM25 score (Lucene's k1 and b): where the row holds it, the term's inverse document frequency over the whole table,
-   * times its frequency in the row, saturated, with the row's length (in characters) against the table's average; 0 elsewhere.
-   */
-  protected def textTermScore(t: TextTerm): SQLPart = {
+  /** Whether the store ranks text terms with an index of its own, their clauses scoring nothing here. */
+  protected def ranksTextNatively: Boolean = false
+
+  /** A join giving each row the filter keeps the word form of its `fieldNames` ([[formColumn]]), worked out once however many terms
+    * are scored. `None` where the dialect has no such join: each term's score works it out itself. */
+  protected def wordsJoin(fieldNames: List[String]): Option[SQLPart] = None
+
+  protected def formColumn(fieldName: String): String = SqlIdent.quote(s"__form_$fieldName")
+
+  /** What BM25 weighs terms by: how many rows the table has, each field's average length in characters, and how many rows hold
+    * each term's words. */
+  protected case class TextStatistics(rows: Double, averages: Map[String, Double], documents: Map[(String, List[String]), Double]) {
+    def inverseDocumentFrequency(t: TextTerm): Double = {
+      val holding = documents.getOrElse(t.fieldName -> t.words, 0.0)
+      math.log(1.0 + (rows - holding + 0.5) / (holding + 0.5))
+    }
+  }
+
+  /** The table a statistics pass reads: all of it, or a sample where the dialect takes one. */
+  protected def statisticsSource(): String = store.fqn
+
+  /** Follows a subquery whose expressions are to be worked out once per row, where the dialect would otherwise inline them. */
+  protected def materializedSuffix: String = ""
+
+  /** The statistics of `terms`, read in one pass over [[statisticsSource]] that works out each row's word form once. */
+  protected def textStatistics(terms: List[TextTerm]): TextStatistics = {
     import SQLPart.Fragment
-    val alias = SqlIdent.quote("__bm")
+    val fields = terms.map(_.fieldName).distinct
+    val keys = terms.map(t => t.fieldName -> t.words).distinct
+    if keys.isEmpty then TextStatistics(0.0, Map.empty, Map.empty)
+    else {
+      def length(field: String) = SqlIdent.quote(s"__length_$field")
+      val averages = fields.map(f => Fragment(s"AVG(${length(f)})"))
+      val holding = keys.map((f, words) => SQLQuery(List(Fragment("SUM(CASE WHEN "),
+        withArg(s"${positionSQL("?", formColumn(f))} > 0", TextWords.pattern(words).json), Fragment(" THEN 1 ELSE 0 END)"))))
+      val columns = fields.flatMap { f =>
+        val column = SqlIdent.quote(f)
+        List(s"CAST(${charLengthSQL(s"COALESCE($column, '')")} AS $doubleType) AS ${length(f)}", s"${wordsText(column).get} AS ${formColumn(f)}")
+      }
+      val query = SQLQuery(Fragment("SELECT ") :: (Fragment("COUNT(*)") :: averages ::: holding).intersperse(Fragment(", ")) :::
+        List(Fragment(s" FROM (SELECT ${columns.mkString(", ")} FROM ${statisticsSource()}$materializedSuffix) AS ${SqlIdent.quote("__bm")}")))
+      state.closePendingResults()
+      val results = resultsFor(query)
+      val rs = results.rs
+      try {
+        rs.next()
+        TextStatistics(rs.getDouble(1), fields.zipWithIndex.map((f, i) => f -> rs.getDouble(i + 2)).toMap,
+          keys.zipWithIndex.map((k, i) => k -> rs.getDouble(i + 2 + fields.size)).toMap)
+      } finally {
+        rs.close()
+        results.release(state)
+      }
+    }
+  }
+
+  /**
+   * One term's BM25 score (Lucene's k1 and b): where the row holds it, the term's inverse document frequency times its frequency in
+   * the row, saturated, with the row's length (in characters) against the table's average ([[textStatistics]]); 0 elsewhere. The
+   * row's word form is the joined one ([[wordsJoin]]) where there is one.
+   */
+  protected def textTermScore(t: TextTerm, statistics: => TextStatistics, joined: Boolean): SQLPart = {
+    import SQLPart.Fragment
     val k1 = TextWords.K1.toString
     val b = TextWords.B.toString
-    val rows = s"(SELECT COUNT(*) FROM ${store.fqn} $alias)"
-    val column = SqlIdent.quote(t.fieldName)
-    val outer = s"${store.fqn}.$column"
-    val inner = s"$alias.$column"
-    def documents: SQLPart = SQLQuery(List(Fragment(s"(SELECT COUNT(*) FROM ${store.fqn} $alias WHERE "), textMatchPart(inner, t.words), Fragment(")")))
-    val idf = SQLQuery(List(Fragment(s"LN(1.0 + ($rows - "), documents, Fragment(" + 0.5) / ("), documents, Fragment(" + 0.5))")))
-    def frequency: SQLPart = SQLQuery(List(Fragment("CAST("), greatestPart(Fragment("1"), textFrequencyPart(outer, t.words)), Fragment(s" AS $doubleType)")))
-    val average = s"(SELECT AVG(CAST(${charLengthSQL(s"COALESCE($inner, '')")} AS $doubleType)) FROM ${store.fqn} $alias)"
-    val ratio = s"COALESCE(CAST(${charLengthSQL(s"COALESCE($outer, '')")} AS $doubleType) / NULLIF($average, 0), 1.0)"
+    val column = s"${store.fqn}.${SqlIdent.quote(t.fieldName)}"
+    val form = if joined then formColumn(t.fieldName) else wordsText(column).get
+    def value(d: Double): SQLPart = SQLQuery(List(Fragment("CAST("), SQLPart.Arg(d.json), Fragment(s" AS $doubleType)")))
+    val matches = if joined then withArg(s"${positionSQL("?", form)} > 0", TextWords.pattern(t.words).json) else textMatchPart(column, t.words)
+    def frequency: SQLPart =
+      SQLQuery(List(Fragment("CAST("), greatestPart(Fragment("1"), textFrequencyPart(form, t.words)), Fragment(s" AS $doubleType)")))
+    val average = statistics.averages.getOrElse(t.fieldName, 0.0)
+    val ratio = if average <= 0.0 then Fragment("1.0")
+      else SQLQuery(List(Fragment(s"CAST(${charLengthSQL(s"COALESCE($column, '')")} AS $doubleType) / "), value(average)))
     SQLQuery(List(
-      Fragment("(CASE WHEN "), textMatchPart(outer, t.words), Fragment(" THEN "), number(t.boost), Fragment(" * "), idf, Fragment(" * "),
-      frequency, Fragment(" / ("), frequency, Fragment(s" + $k1 * (1 - $b + $b * $ratio)) ELSE 0.0 END)")
+      Fragment("(CASE WHEN "), matches, Fragment(" THEN "), number(t.boost), Fragment(" * "), value(statistics.inverseDocumentFrequency(t)),
+      Fragment(" * "), frequency, Fragment(" / ("), frequency, Fragment(s" + $k1 * (1 - $b + $b * "), ratio, Fragment(")) ELSE 0.0 END)")
     ))
   }
 
@@ -1455,6 +1516,7 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
   protected def toJson(value: Any, rw: RW[_], recordField: Option[Definition]): Json = obj2Value(value) match {
     case null => Null
     case s: String if isStringField(rw) || recordField.exists(d => isStringDefinition(d.defType)) => str(s)
+    case s: String if !SQLStoreTransaction.mayBeJson(s) => str(s)
     case s: String => try {
       JsonParser(s) match {
         // A parsed object/array is unambiguously stored JSON — return it
@@ -1818,6 +1880,23 @@ trait SQLStoreTransaction[Doc <: Document[Doc], Model <: DocumentModel[Doc]]
 object SQLStoreTransaction {
   var LogQueries: Boolean = false
   var FetchSize: Int = 1_000
+
+  /** Whether `s` could be JSON a column stores, by how it begins and ends: most text is told from it without a parse. A scalar
+    * counts only as JSON writes it. */
+  private[lightdb] def mayBeJson(s: String): Boolean = {
+    val from = s.indexWhere(!_.isWhitespace)
+    if from < 0 then false
+    else {
+      val last = s.charAt(s.lastIndexWhere(!_.isWhitespace))
+      s.charAt(from) match {
+        case '{' => last == '}'
+        case '[' => last == ']'
+        case '"' => last == '"' && s.length > 1
+        case c if c == '-' || c.isDigit => s.forall(ch => ch.isDigit || ch == '-' || ch == '+' || ch == '.' || ch == 'e' || ch == 'E')
+        case _ => s == "true" || s == "false" || s == "null"
+      }
+    }
+  }
 
   /** PostgreSQL's SQLSTATE for `cached plan must not change result type`. */
   private val StalePlanSQLState = "0A000"

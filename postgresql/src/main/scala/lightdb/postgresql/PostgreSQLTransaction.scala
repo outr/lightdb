@@ -50,6 +50,29 @@ case class PostgreSQLTransaction[Doc <: Document[Doc], Model <: DocumentModel[Do
       SQLPart.Fragment(")")
     ))
 
+  // OFFSET 0 keeps the planner from inlining the word form into each place it is read.
+  override protected def materializedSuffix: String = " OFFSET 0"
+
+  override protected def wordsJoin(fieldNames: List[String]): Option[SQLPart] = Option.when(fieldNames.nonEmpty) {
+    val forms = fieldNames.map(f => s"${wordsText(s"${store.fqn}.${SqlIdent.quote(f)}").get} AS ${formColumn(f)}")
+    SQLPart.Fragment(s" CROSS JOIN LATERAL (SELECT ${forms.mkString(", ")}$materializedSuffix) AS ${SqlIdent.quote("__bm")}")
+  }
+
+  // A term's weight needs no exact count: past PostgreSQLTransaction.StatisticsRows, by the planner's estimate of the table's size,
+  // the statistics are those of a sample about that large, the same rows each time.
+  override protected def statisticsSource(): String = {
+    val results = resultsFor(SQLQuery(List(SQLPart("SELECT reltuples FROM pg_class WHERE oid = to_regclass(?)", store.fqn.json))))
+    val rows = try {
+      if results.rs.next() then results.rs.getDouble(1) else 0.0
+    } finally {
+      results.rs.close()
+      results.release(state)
+    }
+    val wanted = PostgreSQLTransaction.StatisticsRows.toDouble
+    if rows <= wanted then store.fqn
+    else s"${store.fqn} TABLESAMPLE BERNOULLI (${java.math.BigDecimal.valueOf(math.max(0.0001, 100.0 * wanted / rows)).toPlainString}) REPEATABLE (1)"
+  }
+
   // Array membership of scalar values is jsonb containment of the compact-JSON text column, which the list's jsonb index answers
   // (PostgreSQLStore.additionalIndexSQL) and which matches a value exactly, as Lucene's term does. An object is not a scalar:
   // containment would also match a larger object holding it, so a list of objects keeps the boundary patterns below.
@@ -152,4 +175,8 @@ case class PostgreSQLTransaction[Doc <: Document[Doc], Model <: DocumentModel[Do
     val dir = if (direction == SortDirection.Descending) "DESC" else "ASC"
     SQLPart.Fragment(s"${SqlIdent.quote(s"${field.name}DistanceMin")} $dir")
   }
+}
+object PostgreSQLTransaction {
+  /** The rows the statistics of a best-match ranking are read from at most, about: a larger table is sampled. */
+  var StatisticsRows: Int = 5_000
 }
